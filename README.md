@@ -55,6 +55,23 @@ sharp predict -i /path/to/input/images -o /path/to/output/gaussians -c sharp_257
 
 The results will be 3D gaussian splats (3DGS) in the output folder. The 3DGS `.ply` files are compatible to various public 3DGS renderers. We follow the OpenCV coordinate convention (x right, y down, z forward). The 3DGS scene center is roughly at (0, 0, +z). When dealing with 3rdparty renderers, please scale and rotate to re-center the scene accordingly.
 
+### Using the app
+
+For a point-and-click workflow there is a small local web app. It runs entirely on your
+computer: it serves one page on `127.0.0.1`, and nothing is uploaded anywhere.
+
+```
+sharp app
+```
+
+This opens a page in your browser. Drop photos onto it (or click to choose them) and each
+one is turned into a `.ply` in `~/sharp-out`; use `-o` to pick another folder. The model
+is loaded once and kept in memory, so every photo after the first is quick.
+
+On a Mac you can instead double-click `SHARP.command` in this folder. It starts the app
+from the `.venv` (or `venv`) environment inside the repository; close its Terminal window
+or press **Quit** on the page to stop it.
+
 ### Rendering trajectories (CUDA GPU only)
 
 Additionally you can render videos with a camera trajectory. While the gaussians prediction works for all CPU, CUDA, and MPS, rendering videos via the `--render` option currently requires a CUDA GPU. The gsplat renderer takes a while to initialize at the first launch.
