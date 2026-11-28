@@ -78,12 +78,12 @@
     <h1>SHARP</h1>
     <button id="quit" class="quiet" type="button">Quit</button>
   </header>
-  <p class="sub">Turn a photograph into a 3D Gaussian splat. Everything runs on this computer.</p>
+  <p class="sub">Turn photographs into 3D Gaussian splats. Everything runs on this computer.</p>
 
   <label id="drop" tabindex="0">
     <strong>Drop photos here</strong>
-    <span>or click to choose them · JPEG, HEIC, PNG and more</span>
-    <input id="picker" type="file" accept="image/*,.heic,.heif" multiple hidden>
+    <span>or click to choose them · JPEG, HEIC, PNG and more · a <code>.ply</code> is converted to <code>.spz</code></span>
+    <input id="picker" type="file" accept="image/*,.heic,.heif,.ply" multiple hidden>
   </label>
 
   <div id="status">
@@ -96,7 +96,8 @@
   <p id="empty">Nothing yet. The first photo takes longer, because the model has to load.</p>
 
   <footer>
-    Use ordinary photographs rather than 360° panoramas. Each result is a <code>.ply</code> file of about 66&nbsp;MB.
+    Use ordinary photographs rather than 360° panoramas. Each photo gives a full <code>.ply</code> (about 66&nbsp;MB, your master copy)
+    and a compact <code>.spz</code> for publishing.
     The SHARP model is licensed by Apple for non-commercial research use.
   </footer>
 
@@ -116,7 +117,7 @@ let stopped = false;
 
 async function send(files) {
   for (const file of files) {
-    if (!file.type.startsWith('image/') && !/\.(heic|heif|jpe?g|png|tiff?|webp|bmp)$/i.test(file.name)) continue;
+    if (!file.type.startsWith('image/') && !/\.(heic|heif|jpe?g|png|tiff?|webp|bmp|ply)$/i.test(file.name)) continue;
     try {
       const res = await fetch('/api/jobs?name=' + encodeURIComponent(file.name), { method: 'POST', headers: HEADERS, body: file });
       const job = await res.json();
@@ -130,8 +131,8 @@ async function send(files) {
 
 function describe(job, modelState) {
   if (job.status === 'queued') return 'Waiting';
-  if (job.status === 'working') return modelState === 'ready' ? 'Working…' : 'Loading the model… (the first run downloads it, which can take several minutes)';
-  if (job.status === 'done') return `${job.output} · ${job.megabytes} MB · ${job.seconds}s`;
+  if (job.status === 'working') return modelState === 'ready' || /\.ply$/i.test(job.name) ? 'Working…' : 'Loading the model… (the first run downloads it, which can take several minutes)';
+  if (job.status === 'done') return job.outputs.map((o) => `${o.name} · ${o.megabytes} MB`).join('  +  ') + ` · ${job.seconds}s`;
   return 'Failed: ' + (job.message || 'unknown error');
 }
 

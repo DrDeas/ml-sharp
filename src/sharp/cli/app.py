@@ -2,7 +2,8 @@
 
 The app runs entirely on this computer. It serves one page on 127.0.0.1, accepts
 images dropped onto that page, runs the predictor on them one at a time and writes
-the resulting .ply files to the output folder.
+the results to the output folder: a .ply and, unless switched off, a compact .spz.
+A .ply dropped onto the page is converted to .spz without running the model.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ import torch
 from sharp.models import PredictorParams, create_predictor
 from sharp.utils import io
 from sharp.utils import logging as logging_utils
+from sharp.utils import spz as spz_utils
 from sharp.utils.gaussians import save_ply
 
 from .predict import DEFAULT_MODEL_URL, predict_image
@@ -51,7 +53,7 @@ class Job:
     source: Path
     status: str = "queued"  # queued | working | done | error
     message: str = ""
-    output: Path | None = None
+    outputs: list[Path] = dataclasses.field(default_factory=list)  # the one to show first
     seconds: float | None = None
 
     def to_json(self) -> dict:
@@ -61,10 +63,11 @@ class Job:
             "name": self.name,
             "status": self.status,
             "message": self.message,
-            "output": None if self.output is None else self.output.name,
-            "megabytes": None
-            if self.output is None or not self.output.exists()
-            else round(self.output.stat().st_size / 1e6, 1),
+            "outputs": [
+                {"name": path.name, "megabytes": round(path.stat().st_size / 1e6, 1)}
+                for path in self.outputs
+                if path.exists()
+            ],
             "seconds": None if self.seconds is None else round(self.seconds, 1),
         }
 
@@ -72,9 +75,12 @@ class Job:
 class Engine:
     """Owns the model and works through the queue of jobs on a background thread."""
 
-    def __init__(self, output_path: Path, checkpoint_path: Path | None, device: str):
+    def __init__(
+        self, output_path: Path, checkpoint_path: Path | None, device: str, with_spz: bool = True
+    ):
         """Initialize Engine."""
         self.output_path = output_path
+        self.with_spz = with_spz
         self.checkpoint_path = checkpoint_path
         self.device = device
         self.model_status = "idle"  # idle | loading | ready | error
@@ -129,15 +135,53 @@ class Engine:
         self.predictor = predictor
         self.model_status = "ready"
 
-    def _output_file(self, name: str) -> Path:
-        """Pick an output file name that does not overwrite an earlier result."""
+    def _output_stem(self, name: str, suffixes: list[str]) -> Path:
+        """Pick an output name (without suffix) that does not overwrite an earlier result."""
         stem = re.sub(r"[^\w.\- ]+", "_", Path(name).stem).strip() or "image"
-        candidate = self.output_path / f"{stem}.ply"
+        candidate = self.output_path / stem
         counter = 2
-        while candidate.exists():
-            candidate = self.output_path / f"{stem}-{counter}.ply"
+        while any(candidate.with_name(candidate.name + suffix).exists() for suffix in suffixes):
+            candidate = self.output_path / f"{stem}-{counter}"
             counter += 1
         return candidate
+
+    def _convert(self, job: Job) -> None:
+        """Turn an uploaded .ply into an .spz."""
+        self.output_path.mkdir(exist_ok=True, parents=True)
+        target = self._output_stem(job.name, [".spz"])
+        target = target.with_name(target.name + ".spz")
+        try:
+            spz_utils.ply_to_spz(job.source, target)
+        except Exception as error:
+            target.unlink(missing_ok=True)
+            raise ValueError("This .ply could not be read as a Gaussian splat.") from error
+        job.outputs = [target]
+
+    def _predict(self, job: Job) -> None:
+        """Run the model on an uploaded image."""
+        if self.predictor is None:
+            try:
+                self._load_model()
+            except Exception as error:
+                self.model_status = "error"
+                self.model_message = str(error)
+                raise
+        try:
+            image, _, f_px = io.load_rgb(job.source)
+        except Exception as error:
+            raise ValueError("This file could not be read as an image.") from error
+        height, width = image.shape[:2]
+        gaussians = predict_image(self.predictor, image, f_px, torch.device(self.device))
+        self.output_path.mkdir(exist_ok=True, parents=True)
+        suffixes = [".ply", ".spz"] if self.with_spz else [".ply"]
+        stem = self._output_stem(job.name, suffixes)
+        ply_path = stem.with_name(stem.name + ".ply")
+        plydata = save_ply(gaussians, f_px, (height, width), ply_path)
+        job.outputs = [ply_path]
+        if self.with_spz:
+            spz_path = stem.with_name(stem.name + ".spz")
+            spz_utils.ply_to_spz(plydata, spz_path)
+            job.outputs = [spz_path, ply_path]
 
     def _run(self) -> None:
         while True:
@@ -145,26 +189,13 @@ class Engine:
             job.status = "working"
             started = time.monotonic()
             try:
-                if self.predictor is None:
-                    try:
-                        self._load_model()
-                    except Exception as error:
-                        self.model_status = "error"
-                        self.model_message = str(error)
-                        raise
-                try:
-                    image, _, f_px = io.load_rgb(job.source)
-                except Exception as error:
-                    raise ValueError("This file could not be read as an image.") from error
-                height, width = image.shape[:2]
-                gaussians = predict_image(self.predictor, image, f_px, torch.device(self.device))
-                self.output_path.mkdir(exist_ok=True, parents=True)
-                output = self._output_file(job.name)
-                save_ply(gaussians, f_px, (height, width), output)
-                job.output = output
+                if job.source.suffix.lower() == ".ply":
+                    self._convert(job)
+                else:
+                    self._predict(job)
                 job.seconds = time.monotonic() - started
                 job.status = "done"
-                LOGGER.info("Saved %s (%.1fs)", output, job.seconds)
+                LOGGER.info("Saved %s (%.1fs)", job.outputs[0], job.seconds)
             except Exception as error:
                 LOGGER.exception("Could not process %s", job.name)
                 job.message = str(error) or type(error).__name__
@@ -240,8 +271,8 @@ def make_handler(engine: Engine, allowed_hosts: set[str]) -> type[BaseHTTPReques
             elif url.path == "/api/reveal":
                 job_id = query.get("id", [None])[0]
                 job = engine.find(int(job_id)) if job_id and job_id.isdigit() else None
-                if job is not None and job.output is not None and job.output.exists():
-                    reveal(job.output)
+                if job is not None and job.outputs and job.outputs[0].exists():
+                    reveal(job.outputs[0])
                 else:
                     engine.output_path.mkdir(exist_ok=True, parents=True)
                     reveal(engine.output_path)
@@ -277,6 +308,12 @@ def make_handler(engine: Engine, allowed_hosts: set[str]) -> type[BaseHTTPReques
     default="default",
     help="Device to run on. ['cpu', 'mps', 'cuda']",
 )
+@click.option(
+    "--spz/--no-spz",
+    "with_spz",
+    default=True,
+    help="Also save a compact .spz next to each .ply.",
+)
 @click.option("--port", type=int, default=7861, show_default=True, help="Port to serve on.")
 @click.option("--open/--no-open", "open_browser", default=True, help="Open the page in a browser.")
 @click.option("-v", "--verbose", is_flag=True, help="Activate debug logs.")
@@ -284,6 +321,7 @@ def app_cli(
     output_path: Path,
     checkpoint_path: Path | None,
     device: str,
+    with_spz: bool,
     port: int,
     open_browser: bool,
     verbose: bool,
@@ -300,7 +338,7 @@ def app_cli(
             device = "cpu"
 
     address = f"http://127.0.0.1:{port}/"
-    engine = Engine(output_path.expanduser().resolve(), checkpoint_path, device)
+    engine = Engine(output_path.expanduser().resolve(), checkpoint_path, device, with_spz)
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     try:
         server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(engine, allowed_hosts))

@@ -22,6 +22,7 @@ from sharp.models import (
 )
 from sharp.utils import io
 from sharp.utils import logging as logging_utils
+from sharp.utils import spz as spz_utils
 from sharp.utils.gaussians import (
     Gaussians3D,
     SceneMetaData,
@@ -67,6 +68,13 @@ DEFAULT_MODEL_URL = "https://ml-site.cdn-apple.com/models/sharp/sharp_2572gikvuh
     help="Whether to render trajectory for checkpoint.",
 )
 @click.option(
+    "--spz/--no-spz",
+    "with_spz",
+    is_flag=True,
+    default=False,
+    help="Also save a compact .spz next to each .ply.",
+)
+@click.option(
     "--device",
     type=str,
     default="default",
@@ -78,6 +86,7 @@ def predict_cli(
     output_path: Path,
     checkpoint_path: Path,
     with_rendering: bool,
+    with_spz: bool,
     device: str,
     verbose: bool,
 ):
@@ -145,7 +154,9 @@ def predict_cli(
         gaussians = predict_image(gaussian_predictor, image, f_px, torch.device(device))
 
         LOGGER.info("Saving 3DGS to %s", output_path)
-        save_ply(gaussians, f_px, (height, width), output_path / f"{image_path.stem}.ply")
+        plydata = save_ply(gaussians, f_px, (height, width), output_path / f"{image_path.stem}.ply")
+        if with_spz:
+            spz_utils.ply_to_spz(plydata, output_path / f"{image_path.stem}.spz")
 
         if with_rendering:
             output_video_path = (output_path / image_path.stem).with_suffix(".mp4")

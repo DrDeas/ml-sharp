@@ -65,12 +65,34 @@ sharp app
 ```
 
 This opens a page in your browser. Drop photos onto it (or click to choose them) and each
-one is turned into a `.ply` in `~/sharp-out`; use `-o` to pick another folder. The model
-is loaded once and kept in memory, so every photo after the first is quick.
+one is turned into a `.ply` in `~/sharp-out`, together with a compact `.spz` copy (see
+below); use `-o` to pick another folder. The model is loaded once and kept in memory, so
+every photo after the first is quick. A `.ply` dropped onto the page is converted to
+`.spz` without running the model.
 
 On a Mac you can instead double-click `SHARP.command` in this folder. It starts the app
 from the `.venv` (or `venv`) environment inside the repository; close its Terminal window
 or press **Quit** on the page to stop it.
+
+### Compact output (.spz)
+
+A `.ply` from SHARP is about 66 MB. For sharing and for web viewers there is a much smaller
+alternative, [SPZ](https://github.com/nianticlabs/spz), which rounds each Gaussian to 20
+bytes and gzips the result:
+
+```
+# Save a .spz next to each .ply while predicting:
+sharp predict -i /path/to/input/images -o /path/to/output/gaussians --spz
+
+# Or convert .ply files you already have:
+sharp compress -i /path/to/output/gaussians
+```
+
+The conversion is lossy but keeps every visible Gaussian: positions are rounded to a
+fraction of a millimetre, colors to roughly 7 bits per channel, scales to steps of about
+6% and rotations to a fraction of a degree. Gaussians whose opacity rounds to zero are
+left out. Keep the `.ply` as your master copy. SPZ files are stored y-up (right, up,
+back), as that format requires, so viewers do not need the re-orientation described above.
 
 ### Rendering trajectories (CUDA GPU only)
 
